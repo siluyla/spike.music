@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- A five-bar waveform: the middle spike is the tallest, hinting at endless energy. -->
+    <path
+        android:pathData="M36,46 L36,62"
+        android:strokeColor="#E5B08D"
+        android:strokeWidth="6"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M45,39 L45,69"
+        android:strokeColor="#F2C9AA"
+        android:strokeWidth="7"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M54,29 L54,79"
+        android:strokeColor="#F6D6BE"
+        android:strokeWidth="8"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M63,39 L63,69"
+        android:strokeColor="#F2C9AA"
+        android:strokeWidth="7"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M72,46 L72,62"
+        android:strokeColor="#E5B08D"
+        android:strokeWidth="6"
+        android:strokeLineCap="round" />
+</vector>
