@@ -5,6 +5,7 @@ import org.junit.Test
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.io.IOException
 
 class FormattingTest {
     @Test
@@ -13,6 +14,7 @@ class FormattingTest {
         assertEquals("1:01", time(61_000))
         assertEquals("60:00", time(3_600_000))
         assertEquals("0:00", time(-1))
+        assertEquals("1000000:00", time(60_000_000_000L))
     }
 
     @Test
@@ -27,5 +29,6 @@ class FormattingTest {
     fun preservesOtherMessagesAndProvidesAFallback() {
         assertEquals("Wrong password", friendly(IllegalStateException("Wrong password")))
         assertEquals("Something went wrong", friendly(IllegalStateException()))
+        assertEquals("Unexpected response", friendly(IOException("Unexpected response")))
     }
 }

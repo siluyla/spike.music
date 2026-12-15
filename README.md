@@ -25,9 +25,11 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 ./gradlew :app:bundleRelease
 ```
 
+On a connected emulator or device, run Room and UI instrumentation tests with `./gradlew :app:connectedDebugAndroidTest`. The Library screen's Recently played section includes a confirmed **Clear listening history** action; likes and playlists are preserved.
+
 Install a debug build on a connected device with `./gradlew :app:installDebug`. Local release builds are unsigned unless `SPIKE_KEYSTORE_PATH`, `SPIKE_KEYSTORE_PASSWORD`, `SPIKE_KEY_ALIAS`, and `SPIKE_KEY_PASSWORD` are configured in the environment. Never commit a signing key or use the Android debug key for releases.
 
-The `vi.yml` workflow runs Android lint for debug and release variants on pushes and pull requests; it does not assemble APKs. To publish a signed APK, push a `vMAJOR.MINOR.PATCH` tag such as `v0.9.0`. Add these repository Actions secrets first: `SPIKE_KEYSTORE_BASE64`, `SPIKE_KEYSTORE_PASSWORD`, `SPIKE_KEY_ALIAS`, and `SPIKE_KEY_PASSWORD`. The checked-in `.env.example` lists the secret names; keep any populated `.env` local and private. The release workflow sets the app `versionName` from the tag (without its leading `v`) and derives Android's `versionCode` from its numeric components, then attaches the verified APK and SHA-256 checksum to the GitHub Release.
+The `ci.yml` workflow runs unit tests, Android lint, Kotlin compilation, debug assembly, and emulator instrumentation tests on pushes and pull requests, and publishes test reports. The `vi.yml` workflow additionally runs debug and release lint. To publish a signed APK, push a `vMAJOR.MINOR.PATCH` tag such as `v0.9.0`. Add these repository Actions secrets first: `SPIKE_KEYSTORE_BASE64`, `SPIKE_KEYSTORE_PASSWORD`, `SPIKE_KEY_ALIAS`, and `SPIKE_KEY_PASSWORD`. The checked-in `.env.example` lists the secret names; keep any populated `.env` local and private. The release workflow sets the app `versionName` from the tag (without its leading `v`) and derives Android's `versionCode` from its numeric components, then attaches the verified APK and SHA-256 checksum to the GitHub Release.
 
 ## Project Layout
 
