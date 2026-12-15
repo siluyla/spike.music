@@ -92,7 +92,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Session.init(this)
-        ServerStore.activate(this)
+        ServerStore.activate(this)?.let { Session.add(it) }
         Session.autoplayEnabled = Session.PlaybackSettings.autoplayEnabled(this)
         Session.add("App opened · server=${Session.base.ifEmpty { "none" }}")
         val wanted = buildList {

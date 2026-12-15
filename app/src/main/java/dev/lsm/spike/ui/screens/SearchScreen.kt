@@ -26,7 +26,9 @@ import dev.lsm.spike.core.time
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -41,12 +43,15 @@ class SearchState {
     var message by mutableStateOf("")
     var isSearching by mutableStateOf(false)
     var hasSearched by mutableStateOf(false)
+    var activeSearchJob: Job? = null
 
     /** Bumped when results must be invalidated (for example a server switch). */
     var generation = 0
 
     fun invalidate() {
         generation++
+        activeSearchJob?.cancel()
+        activeSearchJob = null
         isSearching = false
     }
 }
@@ -55,6 +60,10 @@ class SearchState {
 fun SearchScreen(state: SearchState, player: Player?, scope: CoroutineScope) {
     val dao = Library.dao(LocalContext.current)
     val recent by remember { dao.recent() }.collectAsState(emptyList())
+
+    DisposableEffect(state) {
+        onDispose { state.invalidate() }
+    }
 
     fun updateQuery(query: String) {
         if (state.query == query) return
@@ -67,42 +76,53 @@ fun SearchScreen(state: SearchState, player: Player?, scope: CoroutineScope) {
 
     fun search() {
         val query = state.query.trim()
-        if (query.isEmpty() || state.isSearching) return
+        if (query.isEmpty()) return
         if (Session.base.isEmpty()) {
             state.message = "Add a NodeLink server before searching."
             state.hasSearched = true
             return
         }
+        state.activeSearchJob?.cancel()
+        val generation = ++state.generation
+        val connection = Session.connection
         state.isSearching = true
         state.hasSearched = true
         state.message = ""
         state.results = emptyList()
-        val generation = state.generation
-        scope.launch {
+        state.activeSearchJob = scope.launch {
+            val thisJob = currentCoroutineContext()[Job]
             try {
                 val result = withContext(Dispatchers.IO) {
-                    // The screen can leave composition while this is running, and a dead
-                    // connection should never leave the UI spinning forever.
-                    runCatching { withTimeout(45_000) { NodeLink.search(query, 30) } }
+                    withTimeout(45_000) { NodeLink.search(query, 30, connection) }
                 }
-                // A server switch or a different query makes this response stale.
-                if (state.generation != generation || state.query.trim() != query) return@launch
-                result.onSuccess {
-                    state.results = it
-                    state.message = if (it.isEmpty()) "No results found for “$query”." else ""
-                }.onFailure {
-                    if (it is TimeoutCancellationException) {
+                if (state.generation == generation && Session.connection == connection &&
+                    state.query.trim() == query
+                ) {
+                    state.results = result
+                    state.message = if (result.isEmpty()) "No results found for “$query”." else ""
+                }
+            } catch (error: TimeoutCancellationException) {
+                if (state.generation == generation) {
+                    state.message = "The search timed out. Try again."
+                    Session.add("Search timed out: \"$query\"")
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (state.generation == generation && Session.connection == connection) {
+                    if (error is java.net.SocketTimeoutException) {
                         state.message = "The search timed out. Try again."
                         Session.add("Search timed out: \"$query\"")
-                    } else if (it is CancellationException) {
-                        return@onFailure
                     } else {
-                        state.message = friendly(it)
-                        Session.add("Search failed: ${it.message ?: it.javaClass.simpleName}")
+                        state.message = friendly(error)
+                        Session.add("Search failed: ${error.message ?: error.javaClass.simpleName}")
                     }
                 }
             } finally {
-                if (state.generation == generation) state.isSearching = false
+                if (state.activeSearchJob === thisJob) {
+                    state.activeSearchJob = null
+                    if (state.generation == generation) state.isSearching = false
+                }
             }
         }
     }

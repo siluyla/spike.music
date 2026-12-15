@@ -39,9 +39,14 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import dev.lsm.spike.core.Session
 import dev.lsm.spike.core.friendly
 import dev.lsm.spike.data.*
@@ -51,11 +56,15 @@ import dev.lsm.spike.ui.components.*
 fun ServersScreen(onSwitch: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var servers by remember { mutableStateOf(ServerStore.list(context)) }
+    val loadedServers = remember(context) { ServerStore.load(context) }
+    var servers by remember { mutableStateOf(loadedServers.servers) }
     var active by remember { mutableStateOf(ServerStore.activeId(context)) }
     var editing by remember { mutableStateOf<Server?>(null) }
+    val preferenceError = loadedServers.error
     var status by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
+    var testJob by remember { mutableStateOf<Job?>(null) }
+    var testGeneration by remember { mutableIntStateOf(0) }
     var consoleOpen by rememberSaveable { mutableStateOf(false) }
     var logs by remember { mutableStateOf(Session.snapshot().takeLast(400)) }
     var shownStatus by remember { mutableStateOf("") }
@@ -64,14 +73,25 @@ fun ServersScreen(onSwitch: () -> Unit) {
     DisposableEffect(Unit) {
         val listener: () -> Unit = { logs = Session.snapshot().takeLast(400) }
         Session.onLog = listener
-        onDispose { if (Session.onLog === listener) Session.onLog = null }
+        onDispose {
+            testGeneration += 1
+            val runningTest = testJob
+            testJob = null
+            runningTest?.cancel()
+            if (Session.onLog === listener) Session.onLog = null
+        }
     }
 
     fun select(id: String?) {
+        testGeneration += 1
+        val runningTest = testJob
+        testJob = null
+        runningTest?.cancel()
+        testing = false
         if (id != active) onSwitch()
-        ServerStore.activate(context, id)
+        val activationError = ServerStore.activate(context, id)
         active = id
-        status = ""
+        status = activationError.orEmpty()
         Session.add("Server selected → ${Session.base.ifEmpty { "none" }}")
     }
 
@@ -89,6 +109,20 @@ fun ServersScreen(onSwitch: () -> Unit) {
                 "Connect Spike to your NodeLink instance.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        preferenceError?.let { message ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.errorContainer
+            ) {
+                Text(
+                    message,
+                    Modifier.padding(16.dp),
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
         }
 
         if (servers.isEmpty()) {
@@ -179,18 +213,43 @@ fun ServersScreen(onSwitch: () -> Unit) {
                     testing = true
                     status = ""
                     Session.add("Test connection → ${Session.base}")
-                    scope.launch {
-                        val result = withContext(Dispatchers.IO) {
-                            runCatching { NodeLink.test() }
+                    val generation = ++testGeneration
+                    val previousTest = testJob
+                    testJob = null
+                    previousTest?.cancel()
+                    val connection = Session.connection
+                    testJob = scope.launch {
+                        val thisJob = currentCoroutineContext()[Job]
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                withTimeout(45_000) { NodeLink.test(connection) }
+                            }
+                            if (generation == testGeneration && Session.connection == connection) {
+                                status = result
+                                Session.add("Test passed: $result")
+                            }
+                        } catch (error: TimeoutCancellationException) {
+                            if (generation == testGeneration && Session.connection == connection) {
+                                status = "The server test timed out. Try again."
+                                Session.add("Test timed out")
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            if (generation == testGeneration && Session.connection == connection) {
+                                status = if (error is java.net.SocketTimeoutException) {
+                                    "The server test timed out. Try again."
+                                } else {
+                                    friendly(error)
+                                }
+                                Session.add("Test failed: ${error.message ?: error.javaClass.simpleName}")
+                            }
+                        } finally {
+                            if (testJob === thisJob) {
+                                testJob = null
+                                testing = false
+                            }
                         }
-                        testing = false
-                        status = result.fold(
-                            onSuccess = { it },
-                            onFailure = { friendly(it) }
-                        )
-                        Session.add(
-                            "Test ${if (result.isSuccess) "passed" else "failed"}: $status"
-                        )
                     }
                 },
                 enabled = !testing,
@@ -245,23 +304,37 @@ fun ServersScreen(onSwitch: () -> Unit) {
             server = server,
             onCancel = { editing = null },
             onDelete = {
-                servers = servers.filterNot { it.id == server.id }
-                ServerStore.save(context, servers)
-                if (active == server.id) select(null)
-                Session.add("Server deleted: ${server.base}")
-                editing = null
+                val updated = servers.filterNot { it.id == server.id }
+                try {
+                    ServerStore.save(context, updated)
+                    servers = updated
+                    if (active == server.id) select(null)
+                    Session.add("Server deleted: ${server.base}")
+                    editing = null
+                } catch (error: Exception) {
+                    status = error.message ?: "Could not save server changes."
+                }
             },
             onSave = { saved ->
-                servers = if (server.id.isEmpty()) servers + saved
+                val updated = if (server.id.isEmpty()) servers + saved
                 else servers.map { if (it.id == saved.id) saved else it }
-                ServerStore.save(context, servers)
-                val wasActive = saved.id == active
-                // Editing the address/security of the active server invalidates the old
-                // stream URLs just like switching to a different server does.
-                if (wasActive && saved.base != server.base) onSwitch()
-                if (server.id.isEmpty() || wasActive) select(saved.id)
-                Session.add("Server saved: ${saved.base}")
-                editing = null
+                try {
+                    ServerStore.save(context, updated)
+                    servers = updated
+                    val wasActive = saved.id == active
+                    // Editing the address/security of the active server invalidates the old
+                    // stream URLs just like switching to a different server does.
+                    if (wasActive && (
+                            saved.base != server.base || saved.secret != server.secret ||
+                                saved.timeoutSec != server.timeoutSec
+                        )
+                    ) onSwitch()
+                    if (server.id.isEmpty() || wasActive) select(saved.id)
+                    Session.add("Server saved: ${saved.base}")
+                    editing = null
+                } catch (error: Exception) {
+                    status = error.message ?: "Could not save server changes."
+                }
             }
         )
     }
@@ -422,7 +495,7 @@ private fun ServerEditor(
     var timeout by remember(server.id) { mutableStateOf(server.timeoutSec.toString()) }
     var password by remember(server.id) { mutableStateOf("") }
     var secure by remember(server.id) { mutableStateOf(server.secure) }
-    val hostOk = Regex("[A-Za-z0-9._-]+|[0-9A-Fa-f:]+").matches(host.trim())
+    val hostOk = ServerStore.validHost(host.trim())
     val portNumber = port.toIntOrNull()
     val timeoutNumber = timeout.toIntOrNull()
     val portOk = portNumber != null && portNumber in 1..65535
