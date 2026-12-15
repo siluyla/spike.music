@@ -33,12 +33,13 @@ interface LibraryDao {
     @Query("SELECT Song.* FROM Song JOIN Play ON Play.songId = Song.id GROUP BY Song.id HAVING COUNT(*) > 1 ORDER BY COUNT(*) DESC LIMIT 20")
     fun mostPlayed(): Flow<List<Song>>
     @Insert suspend fun log(play: Play)
+    @Query("DELETE FROM Play") suspend fun clearHistory()
     @Query("SELECT * FROM Playlist ORDER BY name") fun playlists(): Flow<List<Playlist>>
     @Insert suspend fun create(playlist: Playlist): Long
     @Update suspend fun rename(playlist: Playlist)
     @Delete suspend fun delete(playlist: Playlist)
     @Query("DELETE FROM Entry WHERE playlistId = :id") suspend fun clear(id: Long)
-    @Query("SELECT Song.*, Entry.n, Entry.position FROM Entry JOIN Song ON Song.id = Entry.songId WHERE playlistId = :id ORDER BY position")
+    @Query("SELECT Song.*, Entry.n, Entry.position FROM Entry JOIN Song ON Song.id = Entry.songId WHERE playlistId = :id ORDER BY position, Entry.n")
     fun items(id: Long): Flow<List<Item>>
     @Insert suspend fun insert(entry: Entry)
     @Query("DELETE FROM Entry WHERE n = :n") suspend fun remove(n: Long)
@@ -52,10 +53,16 @@ abstract class LibraryDb : RoomDatabase() {
 
 object Library {
     @Volatile private var db: LibraryDb? = null
-    fun dao(c: Context): LibraryDao = (db ?: synchronized(this) {
-        db ?: Room.databaseBuilder(c.applicationContext, LibraryDb::class.java, "library.db")
+    @Volatile private var testDb: LibraryDb? = null
+
+    fun dao(c: Context): LibraryDao = (testDb ?: db ?: synchronized(this) {
+        testDb ?: db ?: Room.databaseBuilder(c.applicationContext, LibraryDb::class.java, "library.db")
             .build().also { db = it }
     }).dao()
+
+    internal fun setTestDatabase(database: LibraryDb?) {
+        testDb = database
+    }
 }
 
 fun MediaItem.toSong(): Song? {

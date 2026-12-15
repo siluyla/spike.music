@@ -36,6 +36,7 @@ import dev.lsm.spike.playback.*
 import dev.lsm.spike.toMediaItem
 import dev.lsm.spike.ui.components.*
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -162,6 +163,8 @@ fun LibraryScreen(player: Player?) {
     var list by remember { mutableStateOf<Playlist?>(null) }
     var naming by remember { mutableStateOf(false) }
     var confirmingDelete by remember { mutableStateOf(false) }
+    var confirmingClearHistory by remember { mutableStateOf(false) }
+    var historyError by remember { mutableStateOf<String?>(null) }
     val playlists by remember { dao.playlists() }.collectAsState(emptyList())
     val liked by remember { dao.liked() }.collectAsState(emptyList())
     val recent by remember { dao.recent() }.collectAsState(emptyList())
@@ -215,6 +218,32 @@ fun LibraryScreen(player: Player?) {
             },
             dismissButton = {
                 TextButton(onClick = { confirmingDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
+    if (confirmingClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmingClearHistory = false },
+            title = { Text("Clear listening history?") },
+            text = { Text("Recently played and most played history will be removed. Likes and playlists will be kept.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmingClearHistory = false
+                    scope.launch {
+                        try {
+                            dao.clearHistory()
+                            historyError = null
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            historyError = "Could not clear listening history: " +
+                                (error.message ?: error.javaClass.simpleName)
+                        }
+                    }
+                }) { Text("Clear history", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmingClearHistory = false }) { Text("Cancel") }
             }
         )
     }
@@ -272,16 +301,29 @@ fun LibraryScreen(player: Player?) {
                     )
                 }
                 item {
-                    LibraryRow(
-                        "Recently played",
-                        "${recent.size} songs",
-                        recent.firstOrNull()?.artworkUrl,
-                        Icons.Repeat,
-                        MaterialTheme.colorScheme.surfaceContainerHighest,
-                        MaterialTheme.colorScheme.onSurface,
-                        onClick = { open = "Recently played" },
-                        modifier = Modifier.appear(2)
-                    )
+                    Column(Modifier.fillMaxWidth().appear(2)) {
+                        LibraryRow(
+                            "Recently played",
+                            "${recent.size} songs",
+                            recent.firstOrNull()?.artworkUrl,
+                            Icons.Repeat,
+                            MaterialTheme.colorScheme.surfaceContainerHighest,
+                            MaterialTheme.colorScheme.onSurface,
+                            onClick = { open = "Recently played" }
+                        )
+                        if (historyError != null) {
+                            Text(
+                                historyError.orEmpty(),
+                                Modifier.padding(horizontal = 8.dp),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        TextButton(
+                            onClick = { confirmingClearHistory = true },
+                            enabled = recent.isNotEmpty()
+                        ) { Text("Clear listening history") }
+                    }
                 }
                 item {
                     Row(
