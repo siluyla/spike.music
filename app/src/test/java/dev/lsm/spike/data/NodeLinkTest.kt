@@ -61,10 +61,8 @@ class NodeLinkTest {
             val result = NodeLink.search("artist & song", 10, connection)
             assertEquals(expectedCount, result.size)
             val info = server.takeRequest(2, TimeUnit.SECONDS)
-            val capability = server.takeRequest(2, TimeUnit.SECONDS)
             val search = server.takeRequest(2, TimeUnit.SECONDS)
             assertEquals("/v4/info", info?.requestUrl?.encodedPath)
-            assertEquals("/v4/loadstream", capability?.requestUrl?.encodedPath)
             assertEquals("ytsearch:artist & song", search?.requestUrl?.queryParameter("identifier"))
             if (index < 3) assertEquals("youtube:${listOf("direct", "search", "playlist")[index]}", result.single().id)
         }
@@ -102,7 +100,6 @@ class NodeLinkTest {
             .forEach { (status, message) ->
                 NodeLink.forget()
                 server.enqueue(MockResponse().setBody("""{"isNodelink":true}"""))
-                server.enqueue(MockResponse().setBody(""))
                 server.enqueue(MockResponse().setResponseCode(status))
                 val error = runCatching { NodeLink.search("q", 1, connection) }.exceptionOrNull()
                 assertTrue("Unexpected error for HTTP $status: $error", error is IOException)
@@ -114,10 +111,9 @@ class NodeLinkTest {
     fun cancellationCancelsTheUnderlyingOkHttpCall() = runBlocking {
         val connection = connection(timeoutMs = 20_000)
         server.enqueue(MockResponse().setBody("""{"isNodelink":true}"""))
-        server.enqueue(MockResponse().setBody(""))
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         val search = async(Dispatchers.IO) { NodeLink.search("slow", 10, connection) }
-        repeat(3) { assertTrue(server.takeRequest(3, TimeUnit.SECONDS) != null) }
+        repeat(2) { assertTrue(server.takeRequest(3, TimeUnit.SECONDS) != null) }
         val pendingCall = NodeLink.activeCallsSnapshot().single()
 
         search.cancelAndJoin()
@@ -172,7 +168,7 @@ class NodeLinkTest {
         val secondConnection = connection(base = server.url("/two").toString().trimEnd('/'))
         enqueueReady("""{"loadType":"search","data":[${track("same", uri = "https://example.test/same")}]}""")
         val firstTrack = NodeLink.search("same", 1, firstConnection).single()
-        repeat(3) { assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null) }
+        repeat(2) { assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null) }
 
         enqueueReady("""{"loadType":"search","data":[${track("same", uri = "https://example.test/same")}]}""")
         val secondTrack = NodeLink.search("same", 1, secondConnection).single()
@@ -187,7 +183,7 @@ class NodeLinkTest {
         val tracks = (0..512).joinToString(",") { track("id-$it", uri = "https://example.test/$it") }
         enqueueReady("""{"loadType":"playlist","data":{"tracks":[$tracks]}}""")
         assertEquals(513, NodeLink.search("many", 600, connection).size)
-        repeat(3) { assertTrue(server.takeRequest(5, TimeUnit.SECONDS) != null) }
+        repeat(2) { assertTrue(server.takeRequest(5, TimeUnit.SECONDS) != null) }
         assertEquals(512, NodeLink.cachedStreamCount())
 
         server.enqueue(
@@ -204,7 +200,6 @@ class NodeLinkTest {
     fun readTimeoutIsBoundedByServerTimeout() = runBlocking {
         val connection = connection(timeoutMs = 300)
         server.enqueue(MockResponse().setBody("""{"isNodelink":true}"""))
-        server.enqueue(MockResponse().setBody(""))
         server.enqueue(MockResponse().setHeadersDelay(2, TimeUnit.SECONDS).setBody("{}"))
 
         val error = runCatching { NodeLink.search("slow", 1, connection) }.exceptionOrNull()
