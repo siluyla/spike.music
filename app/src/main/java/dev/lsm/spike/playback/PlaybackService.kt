@@ -43,6 +43,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlin.random.Random
 import org.json.JSONArray
 import org.json.JSONObject
@@ -316,7 +317,9 @@ class PlaybackService : MediaSessionService() {
         autoplayJob = serviceIo.launch {
             val result = try {
                 Result.success(
-                    pickNextTrack(artist, title, currentId, upcoming, played, connection)
+                    withTimeout(35_000) {
+                        pickNextTrack(artist, title, currentId, upcoming, played, connection)
+                    }
                 )
             } catch (error: CancellationException) {
                 handler.post { if (!stopped) autoplayInFlight = false }
@@ -367,7 +370,7 @@ class PlaybackService : MediaSessionService() {
         val pool = LinkedHashMap<String, Track>()
         for (seed in seeds.distinct()) {
             val results = try {
-                NodeLink.search(seed, 25, connection)
+                withTimeout(8_000) { NodeLink.search(seed, 25, connection) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
