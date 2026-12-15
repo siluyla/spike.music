@@ -126,12 +126,11 @@ class NodeLinkTest {
     fun timeoutCancelsTheUnderlyingOkHttpCall() = runBlocking {
         val connection = connection(timeoutMs = 20_000)
         server.enqueue(MockResponse().setBody("""{"isNodelink":true}"""))
-        server.enqueue(MockResponse().setBody(""))
         server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
         val search = async(Dispatchers.IO) {
             withTimeout(1_000) { NodeLink.search("slow", 10, connection) }
         }
-        repeat(3) { assertTrue(server.takeRequest(3, TimeUnit.SECONDS) != null) }
+        repeat(2) { assertTrue(server.takeRequest(3, TimeUnit.SECONDS) != null) }
         val pendingCall = NodeLink.activeCallsSnapshot().single()
 
         val error = runCatching { search.await() }.exceptionOrNull()
@@ -172,7 +171,7 @@ class NodeLinkTest {
 
         enqueueReady("""{"loadType":"search","data":[${track("same", uri = "https://example.test/same")}]}""")
         val secondTrack = NodeLink.search("same", 1, secondConnection).single()
-        repeat(3) { assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null) }
+        repeat(2) { assertTrue(server.takeRequest(2, TimeUnit.SECONDS) != null) }
 
         assertEquals(firstConnection.base, NodeLink.resolve("https://example.test/same", firstConnection).substringBefore("/v4/"))
         assertEquals(secondConnection.base, NodeLink.resolve("https://example.test/same", secondConnection).substringBefore("/v4/"))
