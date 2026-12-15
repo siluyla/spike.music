@@ -60,7 +60,8 @@ fun ServersScreen(onSwitch: () -> Unit) {
     var servers by remember { mutableStateOf(loadedServers.servers) }
     var active by remember { mutableStateOf(ServerStore.activeId(context)) }
     var editing by remember { mutableStateOf<Server?>(null) }
-    val preferenceError = loadedServers.error
+    var preferenceError by remember { mutableStateOf(loadedServers.error) }
+    var confirmRecovery by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
     var testJob by remember { mutableStateOf<Job?>(null) }
@@ -123,6 +124,47 @@ fun ServersScreen(onSwitch: () -> Unit) {
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
+        }
+
+        if (preferenceError?.startsWith("Saved server settings are malformed") == true) {
+            OutlinedButton(
+                onClick = { confirmRecovery = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Back up and reset server settings")
+            }
+        }
+
+        if (confirmRecovery) {
+            AlertDialog(
+                onDismissRequest = { confirmRecovery = false },
+                title = { Text("Recover server settings?") },
+                text = {
+                    Text(
+                        "Spike will preserve the malformed settings in a private backup, " +
+                            "then reset the active server list. You can add your server again."
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        try {
+                            val backup = ServerStore.backupAndResetMalformed(context)
+                            servers = emptyList()
+                            active = null
+                            ServerStore.activate(context, null)
+                            preferenceError = null
+                            status = "Settings backed up as $backup. Add your NodeLink server again."
+                            Session.add("Malformed server settings backed up and reset")
+                        } catch (error: Exception) {
+                            status = error.message ?: "Could not recover server settings."
+                        }
+                        confirmRecovery = false
+                    }) { Text("Back up and reset") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmRecovery = false }) { Text("Cancel") }
+                }
+            )
         }
 
         if (servers.isEmpty()) {

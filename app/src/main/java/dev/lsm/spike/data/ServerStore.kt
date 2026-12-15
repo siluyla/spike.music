@@ -126,6 +126,25 @@ object ServerStore {
         return LoadResult(servers, message)
     }
 
+    /**
+     * Preserve malformed settings verbatim before resetting the active list.
+     * The backup remains in private preferences under the returned key.
+     */
+    fun backupAndResetMalformed(c: Context): String {
+        val preferences = prefs(c)
+        val raw = preferences.getString("list", "[]").orEmpty()
+        try {
+            JSONArray(raw)
+            throw IllegalStateException("Server settings are valid; recovery is not needed.")
+        } catch (error: org.json.JSONException) {
+            val backupKey = "list_backup_${System.currentTimeMillis()}"
+            check(preferences.edit().putString(backupKey, raw).putString("list", "[]").commit()) {
+                "Could not save the recovery backup."
+            }
+            return backupKey
+        }
+    }
+
     fun list(c: Context): List<Server> = load(c).servers
 
     fun save(c: Context, servers: List<Server>) {
