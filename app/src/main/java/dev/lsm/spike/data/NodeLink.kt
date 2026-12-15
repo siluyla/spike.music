@@ -129,7 +129,7 @@ object NodeLink {
             }
         } catch (error: Exception) {
             if (request.isCanceled() || generation != networkGeneration) {
-                throw CancellationException("NodeLink request cancelled", error)
+                throw CancellationException("NodeLink request cancelled").apply { initCause(error) }
             }
             if (error !is CancellationException) {
                 Session.add("HTTP failed ${path.substringBefore('?')}: ${error.message ?: error.javaClass.simpleName}")
