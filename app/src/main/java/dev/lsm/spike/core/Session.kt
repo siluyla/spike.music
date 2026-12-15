@@ -48,6 +48,8 @@ object Session {
 
     @Volatile private var logFile: File? = null
     @Volatile private var initialized = false
+    private val logStateLock = Any()
+    @Volatile private var logGeneration = 0L
 
     /** Safe to call from both the activity and the service; only the first call wins. */
     fun init(context: Context) {
@@ -71,22 +73,45 @@ object Session {
     fun add(message: String) {
         Log.i("LsmSpike", message)
         val line = "${clock.format(LocalDateTime.now())}  $message"
-        main.post {
-            synchronized(lines) {
-                lines.addLast(line)
-                while (lines.size > MAX_LINES) lines.removeFirst()
+        synchronized(logStateLock) {
+            val generation = logGeneration
+            main.post {
+                synchronized(logStateLock) {
+                    if (generation != logGeneration) return@post
+                    synchronized(lines) {
+                        lines.addLast(line)
+                        while (lines.size > MAX_LINES) lines.removeFirst()
+                    }
+                }
+                onLog?.invoke()
             }
-            onLog?.invoke()
+            logFile?.let { file ->
+                fileWriter.execute {
+                    synchronized(logStateLock) {
+                        if (generation == logGeneration) append(file, line)
+                    }
+                }
+            }
         }
-        logFile?.let { file -> fileWriter.execute { append(file, line) } }
     }
 
     fun snapshot(): List<String> = synchronized(lines) { lines.toList() }
 
     fun clear() {
-        synchronized(lines) { lines.clear() }
-        logFile?.let { runCatching { it.delete() } }
-        main.post { onLog?.invoke() }
+        synchronized(logStateLock) {
+            logGeneration++
+            synchronized(lines) { lines.clear() }
+            logFile?.let { file ->
+                fileWriter.execute { synchronized(logStateLock) { runCatching { file.delete() } } }
+            }
+            val generation = logGeneration
+            main.post {
+                synchronized(logStateLock) {
+                    if (generation != logGeneration) return@post
+                }
+                onLog?.invoke()
+            }
+        }
     }
 
     /** Playback timing helper used by the service for READY/seek diagnostics. */
