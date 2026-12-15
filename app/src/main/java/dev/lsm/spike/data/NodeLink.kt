@@ -128,6 +128,9 @@ object NodeLink {
                 return HttpResult(code, body)
             }
         } catch (error: Exception) {
+            if (request.isCanceled() || generation != networkGeneration) {
+                throw CancellationException("NodeLink request cancelled", error)
+            }
             if (error !is CancellationException) {
                 Session.add("HTTP failed ${path.substringBefore('?')}: ${error.message ?: error.javaClass.simpleName}")
             }
@@ -219,14 +222,6 @@ object NodeLink {
         return info
     }
 
-    private suspend fun hasLoadStream(connection: ServerConnection, generation: Long): Boolean {
-        val response = request(
-            "/v4/loadstream", connection, generation, allowedCodes = setOf(200, 404)
-        )
-        requireCurrentGeneration(generation)
-        return response.code != 404
-    }
-
     private fun nodeLinkInfoBlocking(connection: ServerConnection, generation: Long): JSONObject {
         val info = getBlocking("/v4/info", connection, generation)
         check(info.optBoolean("isNodelink")) { "Only NodeLink servers are supported." }
@@ -240,9 +235,6 @@ object NodeLink {
             return
         }
         nodeLinkInfo(connection, generation)
-        check(hasLoadStream(connection, generation)) {
-            "Enable /v4/loadstream on the NodeLink server."
-        }
         requireCurrentGeneration(generation)
         readyBase = connection.base
         readyAt = SystemClock.elapsedRealtime()
@@ -255,10 +247,6 @@ object NodeLink {
             return
         }
         nodeLinkInfoBlocking(connection, generation)
-        val response = requestBlocking(
-            "/v4/loadstream", connection, generation, allowedCodes = setOf(200, 404)
-        )
-        check(response.code != 404) { "Enable /v4/loadstream on the NodeLink server." }
         requireCurrentGeneration(generation)
         readyBase = connection.base
         readyAt = SystemClock.elapsedRealtime()
