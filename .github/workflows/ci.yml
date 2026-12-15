@@ -21,7 +21,7 @@ jobs:
         with:
           packages: "platform-tools"
       - name: Install Android compile SDK
-        run: sdkmanager "platforms;android-37"
+        run: sdkmanager "platforms;android-37.0"
       - uses: gradle/actions/setup-gradle@v6
       - name: Test, lint, compile, and assemble debug APK
         run: >-
@@ -52,7 +52,7 @@ jobs:
         with:
           packages: "platform-tools"
       - name: Install Android compile SDK
-        run: sdkmanager "platforms;android-37"
+        run: sdkmanager "platforms;android-37.0"
       - uses: gradle/actions/setup-gradle@v6
       - name: Run Android instrumentation tests
         uses: reactivecircus/android-emulator-runner@v2
