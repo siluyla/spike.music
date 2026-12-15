@@ -41,7 +41,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlin.random.Random
@@ -321,6 +324,8 @@ class PlaybackService : MediaSessionService() {
                         pickNextTrack(artist, title, currentId, upcoming, played, connection)
                     }
                 )
+            } catch (error: TimeoutCancellationException) {
+                Result.failure(error)
             } catch (error: CancellationException) {
                 handler.post { if (!stopped) autoplayInFlight = false }
                 throw error
@@ -371,6 +376,10 @@ class PlaybackService : MediaSessionService() {
         for (seed in seeds.distinct()) {
             val results = try {
                 withTimeout(8_000) { NodeLink.search(seed, 25, connection) }
+            } catch (error: TimeoutCancellationException) {
+                if (!currentCoroutineContext().isActive) throw error
+                Session.add("AUTOPLAY search timed out for seed: ${seed.take(60)}")
+                continue
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
