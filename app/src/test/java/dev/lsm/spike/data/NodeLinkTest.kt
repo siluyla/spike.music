@@ -218,7 +218,6 @@ class NodeLinkTest {
 
     private fun enqueueReady(loadTracks: String) {
         server.enqueue(MockResponse().setBody("""{"isNodelink":true}"""))
-        server.enqueue(MockResponse().setBody(""))
         server.enqueue(MockResponse().setBody(loadTracks))
     }
 
