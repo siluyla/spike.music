@@ -30,14 +30,20 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import dev.lsm.spike.MainActivity
 import dev.lsm.spike.core.Session
+import dev.lsm.spike.core.clampQueueIndex
+import dev.lsm.spike.core.queueWindow
+import dev.lsm.spike.core.selectAutoplayCandidate
 import dev.lsm.spike.data.*
 import dev.lsm.spike.toMediaItem
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -65,10 +71,12 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private lateinit var player: ExoPlayer
     private lateinit var cache: SimpleCache
+    private var playerInitialized = false
 
     @Volatile private var stopped = false
     private var failures = 0
     private var autoplayInFlight = false
+    private var autoplayJob: Job? = null
     private var autoplayAttempts = 0
     private var retryToken = 0
 
@@ -78,11 +86,12 @@ class PlaybackService : MediaSessionService() {
     private val serviceIo = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val handler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("queue", MODE_PRIVATE) }
+    private val persistSeek = Runnable { if (!stopped && playerInitialized) persist() }
 
     override fun onCreate() {
         super.onCreate()
         Session.init(this)
-        ServerStore.activate(this)
+        ServerStore.activate(this)?.let { Session.add(it) }
         Session.autoplayEnabled = Session.PlaybackSettings.autoplayEnabled(this)
         Session.add("Playback service started · server=${Session.base.ifEmpty { "none" }}")
 
@@ -123,6 +132,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        playerInitialized = true
 
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
@@ -156,6 +166,10 @@ class PlaybackService : MediaSessionService() {
             ) {
                 if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
                     Session.add("FINISHED: ${old.mediaItem?.mediaMetadata?.title}")
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    handler.removeCallbacks(persistSeek)
+                    handler.postDelayed(persistSeek, 250)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -295,14 +309,25 @@ class PlaybackService : MediaSessionService() {
             upcoming.add(p.getMediaItemAt(i).mediaId)
         }
         val played = synchronized(recentAutoplay) { recentAutoplay.toList() }
+        val connection = Session.connection
 
         autoplayInFlight = true
         Session.add("AUTOPLAY ($reason) finding music like $artist/$title")
-        serviceIo.launch {
-            val result = runCatching { pickNextTrack(artist, title, currentId, upcoming, played) }
+        autoplayJob = serviceIo.launch {
+            val result = try {
+                Result.success(
+                    pickNextTrack(artist, title, currentId, upcoming, played, connection)
+                )
+            } catch (error: CancellationException) {
+                handler.post { if (!stopped) autoplayInFlight = false }
+                throw error
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
             handler.post {
                 autoplayInFlight = false
                 if (stopped || !Session.autoplayEnabled) return@post
+                if (Session.connection != connection) return@post
                 if (p.currentMediaItem?.mediaId != currentId) return@post
                 result.onSuccess { next ->
                     if (next == null) {
@@ -319,13 +344,15 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** Runs on an IO thread. Tries artist, track, and mix searches until something fresh appears. */
-    private fun pickNextTrack(
+    /** Tries artist, track, and mix searches until something fresh appears. */
+    internal suspend fun pickNextTrack(
         artist: String,
         title: String,
         currentId: String,
         upcoming: Set<String>,
-        played: List<String>
+        played: List<String>,
+        connection: dev.lsm.spike.core.ServerConnection = Session.connection,
+        random: Random = Random.Default
     ): Track? {
         val seeds = ArrayList<String>()
         if (artist.isNotEmpty()) {
@@ -337,26 +364,24 @@ class PlaybackService : MediaSessionService() {
         if (title.isNotEmpty()) seeds.add(title)
         if (seeds.isEmpty()) seeds.add("music")
 
-        var pool: List<Track> = emptyList()
+        val pool = LinkedHashMap<String, Track>()
         for (seed in seeds.distinct()) {
-            val results = runCatching { NodeLink.search(seed, 25) }
-                .onFailure {
-                    Session.add("AUTOPLAY search failed: ${it.message ?: it.javaClass.simpleName}")
-                }
-                .getOrElse { continue }
+            val results = try {
+                NodeLink.search(seed, 25, connection)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Session.add("AUTOPLAY search failed: ${error.message ?: error.javaClass.simpleName}")
+                continue
+            }
             val usable = results.filter { it.isGoodRadioTrack() && it.id != currentId }
             if (usable.isEmpty()) continue
-            pool = usable
-            val fresh = usable.filter { it.id !in upcoming && it.id !in played }
-            if (fresh.isNotEmpty()) return fresh.random()
+            usable.forEach { pool.putIfAbsent(it.id, it) }
+            val selected = selectAutoplayCandidate(usable, Track::id, currentId, upcoming, played, random)
+            if (selected != null && selected.id !in played) return selected
         }
 
-        // Everything in this corner of the catalogue has been played. Keep the radio alive by
-        // picking the track played longest ago instead of stopping.
-        if (pool.isEmpty()) return null
-        return pool.minByOrNull { track ->
-            played.indexOf(track.id).let { if (it < 0) -1 else it }
-        }
+        return selectAutoplayCandidate(pool.values.toList(), Track::id, currentId, upcoming, played, random)
     }
 
     private fun Track.isGoodRadioTrack(): Boolean =
@@ -364,6 +389,13 @@ class PlaybackService : MediaSessionService() {
 
     private fun addAutoplayTrack(p: Player, track: Track) {
         runCatching {
+            if (track.id == p.currentMediaItem?.mediaId ||
+                (0 until p.mediaItemCount).any { p.getMediaItemAt(it).mediaId == track.id }
+            ) {
+                Session.add("AUTOPLAY skipped already queued track ${track.id}")
+                scheduleAutoplayRetry()
+                return
+            }
             val needsStart = p.playbackState == Player.STATE_ENDED ||
                 p.playbackState == Player.STATE_IDLE
             p.addMediaItem(track.toMediaItem())
@@ -429,10 +461,12 @@ class PlaybackService : MediaSessionService() {
             return
         }
         // Store a window around the current item, never a timeline that grows without bound.
-        val first = (p.currentMediaItemIndex - 30).coerceAtLeast(0)
-        val last = (p.currentMediaItemIndex + 80).coerceAtMost(count)
+        val window = queueWindow(count, p.currentMediaItemIndex)
+        val currentPosition = p.currentPosition.coerceAtLeast(0L)
+        val repeatMode = p.repeatMode
+        val shuffleEnabled = p.shuffleModeEnabled
         val items = JSONArray()
-        for (i in first until last) {
+        for (i in window.first until window.lastExclusive) {
             val item = p.getMediaItemAt(i)
             val meta = item.mediaMetadata
             items.put(
@@ -442,9 +476,9 @@ class PlaybackService : MediaSessionService() {
             )
         }
         prefs.edit().putString("items", items.toString())
-            .putInt("index", p.currentMediaItemIndex - first)
-            .putLong("position", p.currentPosition).putInt("repeat", p.repeatMode)
-            .putBoolean("shuffle", p.shuffleModeEnabled).apply()
+            .putInt("index", window.currentIndex - window.first)
+            .putLong("position", currentPosition).putInt("repeat", repeatMode)
+            .putBoolean("shuffle", shuffleEnabled).apply()
     }
 
     /** Restores the queue without preparing, so nothing plays or loads until asked. */
@@ -467,7 +501,7 @@ class PlaybackService : MediaSessionService() {
                 .build()
         }.filterNotNull()
         if (items.isEmpty()) return@runCatching
-        val index = prefs.getInt("index", 0).coerceIn(0, items.lastIndex)
+        val index = clampQueueIndex(prefs.getInt("index", 0), items.size)
         player.setMediaItems(items, index, prefs.getLong("position", 0))
         player.repeatMode = prefs.getInt("repeat", Player.REPEAT_MODE_OFF)
         player.shuffleModeEnabled = prefs.getBoolean("shuffle", false)
@@ -492,9 +526,16 @@ class PlaybackService : MediaSessionService() {
         Session.add("Playback service stopped")
         retryToken++
         handler.removeCallbacksAndMessages(null)
+        if (playerInitialized) runCatching { persist() }
         serviceIo.cancel()
-        session?.run { runCatching { player.release() }; release() }
+        autoplayJob?.cancel()
+        autoplayJob = null
+        session?.let { runCatching { it.release() } }
         session = null
+        if (playerInitialized) {
+            runCatching { player.release() }
+            playerInitialized = false
+        }
         AudioCache.release()
         super.onDestroy()
     }
